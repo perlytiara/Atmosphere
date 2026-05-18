@@ -22,6 +22,7 @@
 #include "ldr_patcher.hpp"
 #include "ldr_process_creation.hpp"
 #include "ldr_ro_manager.hpp"
+#include "oc/oc_loader.hpp"
 
 namespace ams::ldr {
 
@@ -98,6 +99,8 @@ namespace ams::ldr {
             size_t    args_size;
             uintptr_t nso_address[Nso_Count];
             size_t    nso_size[Nso_Count];
+            bool      apply_oc_pcv_patch;
+            bool      apply_oc_ptm_patch;
         };
 
         struct AutoLoadModuleInfo {
@@ -119,6 +122,7 @@ namespace ams::ldr {
 
         /* Global NSO header cache. */
         NsoHeader g_nso_headers[Nso_Count];
+
 
         /* Global Zstd decompression context. */
         constexpr size_t ZstdDctxWorkspaceSize = 0x176E8;
@@ -679,7 +683,7 @@ namespace ams::ldr {
             R_SUCCEED();
         }
 
-        Result LoadAutoLoadModule(os::NativeHandle process_handle, fs::FileHandle file, const NsoHeader *nso_header, uintptr_t nso_address, size_t nso_size, size_t map_size) {
+        Result LoadAutoLoadModule(os::NativeHandle process_handle, fs::FileHandle file, const NsoHeader *nso_header, uintptr_t nso_address, size_t nso_size, size_t map_size, bool apply_oc_pcv_patch, bool apply_oc_ptm_patch) {
             const bool is_zstd = (nso_header->flags & NsoHeader::Flag_UseZbicCompression) != 0;
 
             /* Map and read data from file. */
@@ -718,6 +722,15 @@ namespace ams::ldr {
 
                 /* Apply IPS patches. */
                 LocateAndApplyIpsPatchesToModule(nso_header->module_id, map_address, nso_size);
+
+                /* Apply OC patches only for target system processes. */
+                if (apply_oc_pcv_patch) {
+                    oc::pcv::Patch(map_address, nso_size);
+                }
+                if (apply_oc_ptm_patch) {
+                    oc::ptm::Patch(map_address, nso_size);
+                }
+
             }
 
             /* Set permissions. */
@@ -753,7 +766,7 @@ namespace ams::ldr {
                 const size_t map_size = is_zstd ? (total_end - process_info->nso_address[i]) : process_info->nso_size[i];
 
                 R_TRY(LoadAutoLoadModule(process_info->process_handle, file, ctx.headers + i,
-                      process_info->nso_address[i], process_info->nso_size[i], map_size));
+                      process_info->nso_address[i], process_info->nso_size[i], map_size, process_info->apply_oc_pcv_patch, process_info->apply_oc_ptm_patch));
             }
 
             /* Load arguments, if present. */
@@ -844,6 +857,8 @@ namespace ams::ldr {
 
         /* Actually create the process and load NSOs into process memory. */
         ProcessInfo info;
+        info.apply_oc_pcv_patch = meta.aci->program_id == ncm::SystemProgramId::Pcv;
+        info.apply_oc_ptm_patch = meta.aci->program_id == ncm::SystemProgramId::Ptm;
         R_TRY(CreateProcessAndLoadAutoLoadModules(std::addressof(info), std::addressof(meta), ctx, argument, flags, resource_limit));
 
         /* Register NSOs with the RoManager. */
